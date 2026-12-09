@@ -3,8 +3,9 @@ import shutil
 import subprocess
 import sys
 from enum import StrEnum
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Never
+from typing import NamedTuple, Never
 
 
 # Nord color palette (ANSI escape codes)
@@ -34,6 +35,43 @@ def bottomtype(msg: str, code: int = 1) -> Never:
 HOME: Path = Path.home()
 TEMPDIRS: list[Path] = [HOME / "temps"]  # template directories
 DEFAULT_TEMP: Path = HOME / "temps" / "typsttemp" / "template.typ"
+IGNOREFILE: str = ".cptempignore"  # per-template-directory ignore list for -f
+
+
+class IgnoreRule(NamedTuple):
+    pattern: str  # fnmatch glob, matched against the entry's name
+    negate: bool  # leading "!": un-ignore a previously ignored entry
+    dir_only: bool  # trailing "/": only match directories
+
+
+def parse_rule(line: str) -> IgnoreRule:
+    negate = line.startswith("!")
+    body = line[1:] if negate else line
+    return IgnoreRule(pattern=body.rstrip("/"), negate=negate, dir_only=body.endswith("/"))
+
+
+def load_ignore(tempdir: Path) -> list[IgnoreRule]:
+    """
+    Reads <tempdir>/.cptempignore: one glob per line, gitignore-ish.
+    Blank lines and lines starting with '#' are skipped.
+    """
+    ignorefile = tempdir / IGNOREFILE
+    if not ignorefile.is_file():
+        return []
+    lines = (ln.strip() for ln in ignorefile.read_text().splitlines())
+    return [parse_rule(ln) for ln in lines if ln and not ln.startswith("#")]
+
+
+def is_ignored(entry: Path, rules: list[IgnoreRule]) -> bool:
+    """Last matching rule wins (so '!' can re-include). The ignore file itself is always hidden."""
+    if entry.name == IGNOREFILE:
+        return True
+    verdicts = [
+        not r.negate
+        for r in rules
+        if (entry.is_dir() or not r.dir_only) and fnmatchcase(entry.name, r.pattern)
+    ]
+    return verdicts[-1] if verdicts else False
 
 
 def looks_like_path(s: str) -> bool:
@@ -187,13 +225,14 @@ def copy_norename(temppath: Path, targets: list[Path]) -> None:
 
 
 def list_fzf_candidates() -> list[Path]:
-    """List immediate entries in all template directories."""
+    """List immediate entries in all template directories, minus anything in that directory's .cptempignore."""
     out: list[Path] = []
     for tempdir in TEMPDIRS:
         if not tempdir.exists():
             eprint(f"Warning: Template directory {pretty_path(tempdir, color=NORD.ACCENT)}{NORD.WARNING} does not exist")
             continue
-        out.extend(p for p in tempdir.iterdir())
+        rules = load_ignore(tempdir)
+        out.extend(sorted(p for p in tempdir.iterdir() if not is_ignored(p, rules)))
     return out
 
 
@@ -225,13 +264,13 @@ def main() -> None:
         "-t",
         "--template",
         default=None,
-        help=f"Template name or path. If not path, searches in: {', '.join(map(str, TEMPDIRS))}",
+        help=f"Template name or path. If not path, searches in: {', '.join(map(str, TEMPDIRS))} or uses default template.",
     )
     group.add_argument(
         "-f",
         "--fuzzy",
         action="store_true",
-        help=f"Pick a template via fzf from: {', '.join(map(str, TEMPDIRS))}",
+        help=f"Pick a template via fzf from: {', '.join(map(str, TEMPDIRS))} (entries matching a directory's {IGNOREFILE} are hidden)",
     )
     parser.add_argument(
         "-a",

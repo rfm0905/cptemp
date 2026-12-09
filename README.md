@@ -13,3 +13,13 @@ The default and tempdirs are hard-coded, if someone acc uses this make it use en
 
 
 (fzf is really needed for my two templates here) 
+
+### Hiding stuff from `-f`
+
+Drop a `.cptempignore` in a template directory to hide entries from the fuzzy picker. One glob per line, matched against entry names; `#` comments, trailing `/` = dirs only, leading `!` re-includes (last match wins). Only affects `-f`; `-t` with an explicit name/path still works on ignored entries.
+
+```
+.*
+drafts/
+*.py
+```
